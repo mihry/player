@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
 
     private var controller by mutableStateOf<MediaController?>(null)
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    private val pendingUris = mutableListOf<Uri>()
 
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -44,7 +46,9 @@ class MainActivity : ComponentActivity() {
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
                 }
-                addTracks(collectAudioFiles(DocumentFile.fromTreeUri(this, uri)))
+                val tracks = collectAudioFiles(DocumentFile.fromTreeUri(this, uri))
+                    .sortedBy { trackName(this, it).lowercase() }
+                addTracks(tracks)
             }
         }
 
@@ -66,27 +70,39 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+        connectController()
     }
 
-    override fun onStart() {
-        super.onStart()
+    override fun onDestroy() {
+        controllerFuture?.let(MediaController::releaseFuture)
+        controllerFuture = null
+        controller = null
+        super.onDestroy()
+    }
+
+    private fun connectController() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
         controllerFuture = future
         future.addListener({
             controller = runCatching { future.get() }.getOrNull()
+            flushPendingTracks()
         }, ContextCompat.getMainExecutor(this))
     }
 
-    override fun onStop() {
-        controllerFuture?.let(MediaController::releaseFuture)
-        controllerFuture = null
-        controller = null
-        super.onStop()
+    private fun flushPendingTracks() {
+        if (pendingUris.isEmpty()) return
+        val uris = pendingUris.toList()
+        pendingUris.clear()
+        addTracks(uris)
     }
 
     private fun addTracks(uris: List<Uri>) {
-        val player = controller ?: return
+        val player = controller
+        if (player == null) {
+            pendingUris += uris
+            return
+        }
         val items = uris.map { uri ->
             runCatching {
                 contentResolver.takePersistableUriPermission(
@@ -104,7 +120,10 @@ class MainActivity : ComponentActivity() {
                 )
                 .build()
         }
-        if (items.isEmpty()) return
+        if (items.isEmpty()) {
+            Toast.makeText(this, "Аудиофайлы не найдены", Toast.LENGTH_SHORT).show()
+            return
+        }
         player.addMediaItems(items)
         if (player.currentMediaItem == null) {
             player.prepare()
